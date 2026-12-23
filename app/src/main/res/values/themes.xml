@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.FBDownloader" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#1877F2</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+    </style>
+</resources>
