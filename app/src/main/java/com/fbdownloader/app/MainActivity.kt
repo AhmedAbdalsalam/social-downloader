@@ -18,10 +18,12 @@ import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
@@ -41,11 +43,22 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var isCancelled = false
 
+    private data class QualityOption(
+        val label: String,
+        val formatSelector: String,
+        val audioOnly: Boolean = false
+    )
+
+    private data class PlaylistItem(
+        val index: Int,
+        val title: String
+    )
+
     private val storagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startDownload()
+            proceedWithUrl()
         } else {
             statusText.setText(R.string.status_permission_denied)
         }
@@ -115,12 +128,193 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        startDownload()
+        proceedWithUrl()
     }
 
-    private fun startDownload() {
+    private fun proceedWithUrl() {
         val url = UrlExtractor.extractSupportedUrl(urlInput.text.toString()) ?: return
+
+        if (UrlExtractor.isYouTubeUrl(url)) {
+            when {
+                UrlExtractor.hasVideoAndPlaylist(url) -> showVideoOrPlaylistDialog(url)
+                UrlExtractor.isPurePlaylistUrl(url) -> fetchPlaylistItems(url)
+                else -> fetchSingleVideoQualities(url)
+            }
+            return
+        }
+
         val isHd = radioHd.isChecked
+        val option = if (isHd) {
+            QualityOption("HD", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
+        } else {
+            QualityOption("SD", "best[height<=480][ext=mp4]/worst[ext=mp4]/best[height<=480]/best")
+        }
+        startDownload(url = url, quality = option, playlistItems = null)
+    }
+
+    private fun showVideoOrPlaylistDialog(url: String) {
+        val choices = arrayOf("فيديو واحد فقط", "قائمة التشغيل كاملة")
+        AlertDialog.Builder(this)
+            .setTitle("الرابط يحتوي على قائمة تشغيل")
+            .setItems(choices) { _, which ->
+                if (which == 0) {
+                    fetchSingleVideoQualities(url)
+                } else {
+                    fetchPlaylistItems(url)
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun fetchSingleVideoQualities(url: String) {
+        setDownloadingUi(true)
+        progressBar.isIndeterminate = true
+        statusText.text = "جاري جلب الجودات المتاحة..."
+
+        Thread {
+            val heights = mutableSetOf<Int>()
+            try {
+                (application as App).ensureEngineReady()
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--dump-json")
+                    addOption("--no-playlist")
+                    addOption("--no-update")
+                }
+                val response = YoutubeDL.getInstance().execute(req)
+                val formats = JSONObject(response.out).optJSONArray("formats")
+                if (formats != null) {
+                    for (i in 0 until formats.length()) {
+                        val f = formats.getJSONObject(i)
+                        val vcodec = f.optString("vcodec", "none")
+                        val h = f.optInt("height", 0)
+                        if (vcodec != "none" && h > 0) {
+                            heights.add(h)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fall back to preset heights below
+            }
+
+            val options = buildQualityOptions(heights.sortedDescending())
+            runOnUiThread {
+                finishUi("اختر الجودة المطلوبة:")
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                showQualityDialog(options) { selected ->
+                    startDownload(url = url, quality = selected, playlistItems = null)
+                }
+            }
+        }.start()
+    }
+
+    private fun fetchPlaylistItems(url: String) {
+        setDownloadingUi(true)
+        progressBar.isIndeterminate = true
+        statusText.text = "جاري جلب فيديوهات قائمة التشغيل..."
+
+        Thread {
+            try {
+                (application as App).ensureEngineReady()
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--flat-playlist")
+                    addOption("--dump-single-json")
+                    addOption("--no-update")
+                }
+                val response = YoutubeDL.getInstance().execute(req)
+                val entries = JSONObject(response.out).optJSONArray("entries")
+                    ?: error("تعذر قراءة عناصر قائمة التشغيل")
+
+                val items = mutableListOf<PlaylistItem>()
+                for (i in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(i) ?: continue
+                    val title = entry.optString("title").ifBlank { "فيديو ${i + 1}" }
+                    items.add(PlaylistItem(index = i + 1, title = "${i + 1}. $title"))
+                }
+
+                if (items.isEmpty()) error("قائمة التشغيل فارغة")
+
+                runOnUiThread {
+                    finishUi("اختر الفيديوهات المطلوبة من القائمة:")
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    showPlaylistSelectionDialog(url, items)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { finishUi("فشل قراءة قائمة التشغيل: ${e.message ?: "خطأ غير معروف"}") }
+            }
+        }.start()
+    }
+
+    private fun showPlaylistSelectionDialog(url: String, items: List<PlaylistItem>) {
+        val labels = items.map { it.title }.toTypedArray()
+        val checked = BooleanArray(items.size) { true }
+
+        AlertDialog.Builder(this)
+            .setTitle("اختر الفيديوهات (${items.size})")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("اختيار الجودة") { _, _ ->
+                val selectedIndices = items.indices
+                    .filter { checked[it] }
+                    .map { items[it].index }
+
+                if (selectedIndices.isEmpty()) {
+                    statusText.text = "اختر فيديو واحد على الأقل."
+                    return@setPositiveButton
+                }
+
+                val presetOptions = buildQualityOptions(listOf(1080, 720, 480, 360))
+                showQualityDialog(presetOptions) { selectedQuality ->
+                    startDownload(
+                        url = url,
+                        quality = selectedQuality,
+                        playlistItems = selectedIndices.joinToString(",")
+                    )
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun buildQualityOptions(heightsDesc: List<Int>): List<QualityOption> {
+        val list = mutableListOf<QualityOption>()
+        val targetHeights = if (heightsDesc.isNotEmpty()) heightsDesc else listOf(1080, 720, 480, 360)
+        for (h in targetHeights) {
+            list.add(
+                QualityOption(
+                    label = "${h}p",
+                    formatSelector = "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+                )
+            )
+        }
+        list.add(
+            QualityOption(
+                label = "صوت فقط (MP3)",
+                formatSelector = "bestaudio/best",
+                audioOnly = true
+            )
+        )
+        return list
+    }
+
+    private fun showQualityDialog(
+        options: List<QualityOption>,
+        onSelected: (QualityOption) -> Unit
+    ) {
+        val labels = options.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("اختر الجودة")
+            .setItems(labels) { _, which -> onSelected(options[which]) }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun startDownload(
+        url: String,
+        quality: QualityOption,
+        playlistItems: String?
+    ) {
         val processId = UUID.randomUUID().toString()
         activeProcessId = processId
         isCancelled = false
@@ -145,18 +339,28 @@ class MainActivity : AppCompatActivity() {
                     statusText.setText(R.string.status_downloading)
                 }
 
-                val formatSelector = if (isHd) {
-                    "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                val isPlaylist = !playlistItems.isNullOrBlank()
+                val outputTemplate = if (isPlaylist) {
+                    "%(playlist_index)02d - %(title).70s.%(ext)s"
                 } else {
-                    "best[height<=480][ext=mp4]/worst[ext=mp4]/best[height<=480]/best"
+                    "%(title).80s.%(ext)s"
                 }
 
                 val request = YoutubeDLRequest(url).apply {
-                    addOption("-f", formatSelector)
-                    addOption("--merge-output-format", "mp4")
-                    addOption("--no-playlist")
+                    addOption("-f", quality.formatSelector)
+                    if (quality.audioOnly) {
+                        addOption("-x")
+                        addOption("--audio-format", "mp3")
+                    } else {
+                        addOption("--merge-output-format", "mp4")
+                    }
+                    if (isPlaylist) {
+                        addOption("--playlist-items", playlistItems!!)
+                    } else {
+                        addOption("--no-playlist")
+                    }
                     addOption("--no-update")
-                    addOption("-o", File(tempDir, "%(title).80s.%(ext)s").absolutePath)
+                    addOption("-o", File(tempDir, outputTemplate).absolutePath)
                 }
 
                 YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
@@ -167,14 +371,26 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val downloadedFile = tempDir.listFiles()
-                    ?.firstOrNull { it.isFile && it.length() > 0L }
-                    ?: error("لم يتم العثور على ملف الفيديو بعد التنزيل")
+                val downloadedFiles = tempDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.sortedBy { it.name }
+                    ?: emptyList()
+
+                if (downloadedFiles.isEmpty()) {
+                    error("لم يتم العثور على ملفات بعد التنزيل")
+                }
 
                 runOnUiThread { statusText.setText(R.string.status_saving) }
-                saveToDownloads(downloadedFile)
+                for (file in downloadedFiles) {
+                    saveToDownloads(file)
+                }
 
-                runOnUiThread { finishUi(getString(R.string.status_done)) }
+                val doneMessage = if (downloadedFiles.size == 1) {
+                    getString(R.string.status_done)
+                } else {
+                    "تم حفظ ${downloadedFiles.size} ملفات بنجاح في Downloads/FBDownloader"
+                }
+                runOnUiThread { finishUi(doneMessage) }
             } catch (e: Exception) {
                 val msg = if (isCancelled) {
                     getString(R.string.status_cancelled)
@@ -198,7 +414,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveToDownloads(source: File) {
         val fileName = source.name
-        val mimeType = "video/mp4"
+        val mimeType = when (source.extension.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            else -> "video/mp4"
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {

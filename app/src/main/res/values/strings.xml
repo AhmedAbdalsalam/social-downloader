@@ -1,18 +1,18 @@
 <resources>
     <string name="app_name">Social Downloader</string>
     <string name="title">تنزيل فيديو</string>
-    <string name="url_hint">الصق رابط فيسبوك أو إنستجرام أو تيك توك</string>
+    <string name="url_hint">الصق رابط يوتيوب أو فيسبوك أو إنستجرام أو تيك توك</string>
     <string name="paste">لصق</string>
     <string name="quality_label">اختر الجودة:</string>
     <string name="quality_hd">HD (أعلى جودة)</string>
     <string name="quality_sd">SD (حجم أصغر)</string>
     <string name="download">تنزيل</string>
     <string name="cancel">إلغاء</string>
-    <string name="status_idle">شارك أي فيديو من فيسبوك أو إنستجرام أو تيك توك للتطبيق أو الصق الرابط بالأعلى.</string>
-    <string name="status_invalid_url">الرابط غير مدعوم. تأكد إنه رابط عام من فيسبوك أو إنستجرام أو تيك توك.</string>
+    <string name="status_idle">شارك أي فيديو من يوتيوب أو فيسبوك أو إنستجرام أو تيك توك للتطبيق أو الصق الرابط بالأعلى.</string>
+    <string name="status_invalid_url">الرابط غير مدعوم. تأكد إنه رابط عام من يوتيوب أو فيسبوك أو إنستجرام أو تيك توك.</string>
     <string name="status_preparing">جاري تجهيز محرك التنزيل...</string>
     <string name="status_downloading">جاري التنزيل…</string>
-    <string name="status_saving">جاري حفظ الفيديو في التنزيلات…</string>
+    <string name="status_saving">جاري حفظ الملفات في التنزيلات…</string>
     <string name="status_done">تم الحفظ بنجاح في مجلد Downloads/FBDownloader</string>
     <string name="status_cancelled">تم إلغاء التنزيل.</string>
     <string name="status_permission_denied">مطلوب صلاحية التخزين لحفظ الفيديو على هذا الإصدار من أندرويد.</string>
